@@ -1,5 +1,29 @@
+# Python virtual environments
 venv/
-.DS_Store
-__pycache__/
-*.pyc
+.venv/
+env/
+ENV/
+venv.bak/
+env.bak/
+
+# Environment files
 .env
+.env.*
+!.env.example
+!.env.sample
+
+# macOS and editor files
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Python caches and bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
