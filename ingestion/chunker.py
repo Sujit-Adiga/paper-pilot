@@ -16,7 +16,10 @@ import logging
 from dataclasses import dataclass
 from typing import List
 
-from langchain.text_splitter import RecursiveCharacterTextSplitter
+try:
+    from langchain.text_splitter import RecursiveCharacterTextSplitter
+except ImportError:
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from ingestion.pdf_loader import PageDocument
 
