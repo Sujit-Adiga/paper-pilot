@@ -16,10 +16,7 @@ import logging
 from dataclasses import dataclass
 from typing import List
 
-try:
-    from langchain_text_splitters import RecursiveCharacterTextSplitter
-except ImportError:  # pragma: no cover - compatibility for older LangChain installs
-    from langchain.text_splitter import RecursiveCharacterTextSplitter
+from langchain.text_splitter import RecursiveCharacterTextSplitter
 
 from ingestion.pdf_loader import PageDocument
 

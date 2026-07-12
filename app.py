@@ -5,18 +5,25 @@ Streamlit entry point for the AI Research Assistant.
 
 Responsibilities of this file ONLY:
     - Render the UI (uploader, button, progress bar, status messages,
-      retrieval question box and results)
-    - Orchestrate calls into the `ingestion` and `retrieval` packages
+      question box, generated answer, and sources)
+    - Orchestrate calls into the `ingestion` and `embeddings` packages
+      for building the knowledge base, and into `pipeline.rag_pipeline`
+      for question answering
     - Report progress and results back to the user
 
-No PDF parsing, chunking, embedding, FAISS, or retrieval logic lives
-here - that belongs in the `ingestion` and `retrieval` packages. This
-keeps app.py thin and the core logic independently testable.
+No PDF parsing, chunking, embedding-PROVIDER-selection, FAISS,
+retrieval, prompt-building, or LLM-calling logic lives here - that
+belongs in the `ingestion`, `embeddings`, `retrieval`, and `generation`
+packages. app.py never calls `retrieval` or `generation` modules
+directly for question answering; it only calls
+`pipeline.rag_pipeline.answer_question()`, which is the single place
+those two stacks are wired together.
 
-NOTE: This milestone adds semantic retrieval (question -> top-k
-relevant chunks). It intentionally does NOT generate answers with an
-LLM, use prompt templates, or maintain chat/conversation history -
-that is out of scope until a later milestone.
+NOTE: This milestone adds grounded answer generation (question ->
+retrieved chunks -> LLM answer -> citations). It intentionally does
+NOT implement conversation memory/chat history, AI agents, web search,
+or any study-tool features (flashcards, quizzes, paper comparison) -
+those are out of scope until a later milestone.
 """
 
 from __future__ import annotations
@@ -62,12 +69,12 @@ def render_header() -> None:
     st.title("📚 AI Research Assistant")
     st.subheader("Knowledge Base Builder")
     st.write(
-        "Upload one or more PDF files to build a local FAISS knowledge base. "
-        "This step only ingests documents - question answering comes in a later milestone."
+        "Upload one or more PDF files to build a local FAISS knowledge base, "
+        "then ask questions and get grounded, citation-backed answers below."
     )
 
 
-def render_uploader() -> list | None:
+def render_uploader() -> list:
     """Render the multi-file PDF uploader widget.
 
     Returns:
@@ -86,7 +93,9 @@ def render_uploader() -> list | None:
 # --------------------------------------------------------------------------
 
 
-def run_ingestion_pipeline(uploaded_files: list, progress_bar, status_placeholder) -> Optional[KnowledgeBaseStats]:
+def run_ingestion_pipeline(
+    uploaded_files: list, progress_bar, status_placeholder
+) -> Optional[KnowledgeBaseStats]:
     """Run the full ingestion pipeline: load -> chunk -> embed -> index -> save.
 
     Args:
@@ -96,8 +105,9 @@ def run_ingestion_pipeline(uploaded_files: list, progress_bar, status_placeholde
             status text.
 
     Returns:
-        True if the knowledge base was built and saved successfully,
-        False otherwise (errors are shown in the UI).
+        A populated KnowledgeBaseStats instance if the knowledge base
+        was built and saved successfully, or None if the pipeline
+        failed (errors are shown in the UI).
     """
     try:
         # Step 1: Read PDFs
@@ -184,7 +194,8 @@ def run_ingestion_pipeline(uploaded_files: list, progress_bar, status_placeholde
         logger.exception("Unexpected error during ingestion pipeline")
         status_placeholder.error(f"❌ An unexpected error occurred: {exc}")
         return None
-    
+
+
 def render_knowledge_base_summary(stats: KnowledgeBaseStats) -> None:
     """Render the post-build 'Knowledge Base Summary' section.
 
@@ -211,6 +222,7 @@ def render_knowledge_base_summary(stats: KnowledgeBaseStats) -> None:
             f"- **Vector database type:** {stats.vector_db_type}\n"
             f"- **Local storage directory:** `{stats.index_dir}`"
         )
+
 
 # --------------------------------------------------------------------------
 # Question & Answer UI
@@ -302,14 +314,13 @@ def render_qa_section() -> None:
     render_sources(response)
 
 
-
 # --------------------------------------------------------------------------
 # Main
 # --------------------------------------------------------------------------
 
 
 def main() -> None:
-    """Render the Streamlit app and handle the build-knowledge-base flow."""
+    """Render the Streamlit app and handle the build + ask flows."""
     render_header()
 
     uploaded_files = render_uploader()
@@ -331,9 +342,9 @@ def main() -> None:
 
     if "kb_stats" in st.session_state:
         render_knowledge_base_summary(st.session_state["kb_stats"])
-    
-    # Show retrieval once a knowledge base is available - either built
-    # earlier in this session, or already present on disk from a
+
+    # Show the Q&A section once a knowledge base is available - either
+    # built earlier in this session, or already present on disk from a
     # previous run of the app.
     if "kb_stats" in st.session_state or knowledge_base_exists(DEFAULT_INDEX_DIR):
         st.divider()
