@@ -34,6 +34,8 @@ from typing import Optional
 import streamlit as st
 from dotenv import load_dotenv
 
+from analysis.comparison import compare_papers
+from analysis.summary import generate_summary
 from embeddings import EmbeddingProviderError, describe_active_provider, get_embedding_provider
 from generation.llm_service import LLMServiceError
 from generation.models import GeneratedResponse
@@ -42,6 +44,7 @@ from ingestion.pdf_loader import PDFLoadError, extract_pages_from_multiple_pdfs
 from ingestion.stats import KnowledgeBaseStats, compute_knowledge_base_stats
 from ingestion.vector_store import DEFAULT_INDEX_DIR, build_faiss_index, save_faiss_index
 from pipeline.rag_pipeline import answer_question
+from retrieval.document_retriever import DocumentRetriever
 from retrieval.retriever import DEFAULT_TOP_K, KnowledgeBaseNotFoundError, knowledge_base_exists
 
 # --------------------------------------------------------------------------
@@ -69,8 +72,8 @@ def render_header() -> None:
     st.title("📚 AI Research Assistant")
     st.subheader("Knowledge Base Builder")
     st.write(
-        "Upload one or more PDF files to build a local FAISS knowledge base, "
-        "then ask questions and get grounded, citation-backed answers below."
+        "Upload one or more PDF files to build a local FAISS knowledge base. "
+        "Once the knowledge base is ready, you can chat with it or run paper analysis below."
     )
 
 
@@ -315,12 +318,123 @@ def render_qa_section() -> None:
 
 
 # --------------------------------------------------------------------------
+# Analysis UI helpers
+# --------------------------------------------------------------------------
+
+
+def get_indexed_papers() -> list[str]:
+    """Return the list of indexed paper source files, if available."""
+    try:
+        retriever = DocumentRetriever(index_dir=DEFAULT_INDEX_DIR)
+        return retriever.list_documents()
+    except KnowledgeBaseNotFoundError:
+        return []
+    except EmbeddingProviderError as exc:
+        logger.warning("Embedding provider issue while listing papers: %s", exc)
+        st.warning(
+            "The analysis tools could not access the indexed papers because the embedding provider is not ready. "
+            f"{exc}"
+        )
+        return []
+    except Exception as exc:  # noqa: BLE001 - UI safety net
+        logger.exception("Failed to discover indexed papers")
+        st.error(f"❌ Unable to list indexed papers: {exc}")
+        return []
+
+
+def render_analysis_section() -> None:
+    """Render the paper summary and comparison tools."""
+    st.markdown("### 🔍 Analysis")
+    st.write(
+        "Generate a structured summary for one paper or compare two indexed papers "
+        "using the same knowledge base context."
+    )
+
+    indexed_papers = get_indexed_papers()
+    if not indexed_papers:
+        st.warning(
+            "No indexed papers were found, or the knowledge base is currently unavailable. "
+            "Build the knowledge base by uploading PDFs first and ensure the embedding provider is configured."
+        )
+        return
+
+    st.markdown("#### 📝 Paper Summary")
+    summary_paper = st.selectbox(
+        "Choose a paper",
+        indexed_papers,
+        key="analysis_summary_paper",
+    )
+    summary_clicked = st.button(
+        "Generate Summary",
+        type="primary",
+        disabled=not summary_paper,
+    )
+
+    if summary_clicked and summary_paper:
+        try:
+            with st.spinner("Generating paper summary..."):
+                summary = generate_summary(summary_paper)
+        except ValueError as exc:
+            st.warning(str(exc))
+        except KnowledgeBaseNotFoundError as exc:
+            st.error(f"⚠️ {exc}")
+        except LLMServiceError as exc:
+            st.error(f"⚠️ {exc}")
+        except Exception as exc:  # noqa: BLE001 - UI safety net
+            logger.exception("Unexpected error while generating summary")
+            st.error(f"❌ An unexpected error occurred: {exc}")
+        else:
+            st.markdown(summary)
+
+    st.divider()
+
+    st.markdown("#### 🔄 Paper Comparison")
+    paper_a = st.selectbox(
+        "Paper A",
+        indexed_papers,
+        key="analysis_compare_paper_a",
+    )
+    paper_b_options = [paper for paper in indexed_papers if paper != paper_a]
+    paper_b = st.selectbox(
+        "Paper B",
+        paper_b_options,
+        key="analysis_compare_paper_b",
+        disabled=not paper_b_options,
+    )
+
+    compare_clicked = st.button(
+        "Compare Papers",
+        type="primary",
+        disabled=not paper_a or not paper_b or paper_a == paper_b,
+    )
+
+    if not paper_b_options:
+        st.info("Add at least two indexed papers to compare them.")
+
+    if compare_clicked and paper_a and paper_b and paper_a != paper_b:
+        try:
+            with st.spinner("Comparing papers..."):
+                comparison = compare_papers(paper_a, paper_b)
+        except ValueError as exc:
+            st.warning(str(exc))
+        except KnowledgeBaseNotFoundError as exc:
+            st.error(f"⚠️ {exc}")
+        except LLMServiceError as exc:
+            st.error(f"⚠️ {exc}")
+        except Exception as exc:  # noqa: BLE001 - UI safety net
+            logger.exception("Unexpected error while generating comparison")
+            st.error(f"❌ An unexpected error occurred: {exc}")
+        else:
+            st.markdown(comparison)
+
+
+# --------------------------------------------------------------------------
 # Main
 # --------------------------------------------------------------------------
 
 
 def main() -> None:
-    """Render the Streamlit app and handle the build + ask flows."""
+    """Render the Streamlit app and handle the build + downstream actions."""
     render_header()
 
     uploaded_files = render_uploader()
@@ -343,12 +457,21 @@ def main() -> None:
     if "kb_stats" in st.session_state:
         render_knowledge_base_summary(st.session_state["kb_stats"])
 
-    # Show the Q&A section once a knowledge base is available - either
-    # built earlier in this session, or already present on disk from a
-    # previous run of the app.
-    if "kb_stats" in st.session_state or knowledge_base_exists(DEFAULT_INDEX_DIR):
+    knowledge_ready = "kb_stats" in st.session_state or knowledge_base_exists(DEFAULT_INDEX_DIR)
+    if knowledge_ready:
         st.divider()
-        render_qa_section()
+        st.markdown("### 🧭 Available Actions")
+        st.write("Choose how you want to use the built knowledge base.")
+
+        action_tabs = st.tabs(["Chat", "Analysis"])
+
+        with action_tabs[0]:
+            render_qa_section()
+
+        with action_tabs[1]:
+            render_analysis_section()
+    else:
+        st.info("Build a knowledge base to unlock chat and analysis features.")
 
 
 if __name__ == "__main__":

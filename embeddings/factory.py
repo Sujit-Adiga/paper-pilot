@@ -29,8 +29,29 @@ from typing import Dict, Optional, Type
 from langchain_core.embeddings import Embeddings
 
 from embeddings.base import BaseEmbeddingProvider, EmbeddingProviderError
-from embeddings.gemini_provider import GeminiEmbeddingProvider
-from embeddings.sentence_transformer_provider import SentenceTransformerEmbeddingProvider
+from embeddings.gemini_provider import GeminiEmbeddingProvider, MissingAPIKeyError
+from embeddings.sentence_transformer_provider import ModelLoadError, SentenceTransformerEmbeddingProvider
+
+
+def _is_gemini_fallback_error(exc: Exception) -> bool:
+    """Return True when an exception indicates Gemini should be retried via a local fallback."""
+    message = str(exc).lower()
+    return any(
+        indicator in message
+        for indicator in (
+            "429",
+            "quota",
+            "rate limit",
+            "resource exhausted",
+            "exceeded",
+            "temporarily unavailable",
+            "too many requests",
+            "service unavailable",
+            "internal error",
+            "backend error",
+            "retry",
+        )
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -122,9 +143,38 @@ def get_embedding_provider(provider_name: Optional[str] = None) -> Embeddings:
             configuration is invalid (e.g. missing API key, missing
             local-model dependencies).
     """
-    provider = _get_provider_instance(provider_name)
+    effective_provider_name = provider_name or os.getenv("EMBEDDING_PROVIDER")
+    provider = _get_provider_instance(effective_provider_name)
     logger.info("Selected embedding provider: %s", provider.describe())
-    return provider.build()
+
+    try:
+        return provider.build()
+    except (ModelLoadError, MissingAPIKeyError) as exc:
+        if effective_provider_name == GeminiEmbeddingProvider.provider_name:
+            raise
+
+        logger.warning(
+            "Primary embedding provider '%s' failed (%s). Falling back to Gemini.",
+            effective_provider_name,
+            exc,
+        )
+        fallback_provider = GeminiEmbeddingProvider()
+        logger.info("Falling back to embedding provider: %s", fallback_provider.describe())
+        return fallback_provider.build()
+    except Exception as exc:  # noqa: BLE001 - allow provider-specific retry logic
+        if effective_provider_name == GeminiEmbeddingProvider.provider_name:
+            raise
+
+        if not _is_gemini_fallback_error(exc):
+            raise
+
+        logger.warning(
+            "Gemini embedding provider hit a provider-side limit (%s). Falling back to local embeddings.",
+            exc,
+        )
+        fallback_provider = SentenceTransformerEmbeddingProvider()
+        logger.info("Falling back to embedding provider: %s", fallback_provider.describe())
+        return fallback_provider.build()
 
 
 def get_active_provider_name(provider_name: Optional[str] = None) -> str:
